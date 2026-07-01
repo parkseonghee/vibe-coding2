@@ -1,0 +1,483 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<title>룰렛 러너 v2 - 3레인 프로토타입</title>
+<style>
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font-family: "Malgun Gothic", sans-serif;
+    background: radial-gradient(circle at center, #2b0a0a 0%, #0d0000 100%);
+    color: #f5e6c8;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    min-height: 100vh;
+    padding: 16px;
+  }
+  h1 { margin: 6px 0; color: #f1c40f; text-shadow: 0 0 8px rgba(241,196,15,0.6); }
+  .note {
+    font-size: 12px; color: #cfa; opacity: 0.75; max-width: 520px; text-align: center; margin-bottom: 8px;
+  }
+  #hud {
+    display: flex; gap: 20px; font-size: 16px; margin-bottom: 8px; flex-wrap: wrap; justify-content: center;
+  }
+  #hud span { color: #f1c40f; font-weight: bold; }
+  #hud .danger { color: #e74c3c; }
+
+  #gameWrap { position: relative; }
+  #gameCanvas {
+    background: #1a0f08;
+    border: 3px solid #f1c40f;
+    border-radius: 10px;
+    display: block;
+  }
+  #progressWrap {
+    width: 480px; height: 12px; background: #331; border-radius: 8px; margin-top: 8px; overflow: hidden;
+    border: 1px solid #f1c40f;
+  }
+  #progressBar { height: 100%; width: 0%; background: linear-gradient(90deg,#f1c40f,#e67e22); }
+
+  #controlsHint { margin-top: 6px; font-size: 13px; color: #aaa; }
+
+  #overlay {
+    position: fixed; inset: 0; background: rgba(0,0,0,0.78);
+    display: none; align-items: center; justify-content: center; flex-direction: column;
+    z-index: 10;
+  }
+  #overlay.show { display: flex; }
+
+  #wheelWrap { position: relative; width: 280px; height: 280px; }
+  #wheelCanvas { transition: transform 0s; }
+  #pointer {
+    position: absolute; top: -13px; left: 50%; transform: translateX(-50%);
+    width: 0; height: 0;
+    border-left: 13px solid transparent;
+    border-right: 13px solid transparent;
+    border-top: 22px solid #f1c40f;
+    z-index: 2;
+    filter: drop-shadow(0 0 4px #000);
+  }
+  #resultText {
+    margin-top: 14px; font-size: 24px; font-weight: bold; min-height: 32px; text-align: center;
+    color: #f1c40f; text-shadow: 0 0 10px rgba(241,196,15,0.8);
+  }
+  #spinHint { color: #999; font-size: 13px; margin-top: 2px; }
+
+  #gameOverBox {
+    display: none; flex-direction: column; align-items: center; gap: 10px;
+  }
+  #gameOverBox.show { display: flex; }
+  #gameOverBox h2 { color: #e74c3c; font-size: 30px; margin: 0; }
+  button {
+    background: linear-gradient(#f1c40f,#e67e22); border: none; padding: 10px 22px;
+    font-size: 16px; border-radius: 8px; cursor: pointer; font-weight: bold; color: #331;
+  }
+  button:hover { filter: brightness(1.1); }
+</style>
+</head>
+<body>
+
+<h1>🎰 룰렛 러너 v2 — 3레인 대시 + 트랩 누적</h1>
+<div class="note">← → 키로 레인 이동, 코인 직접 수집, 트랙 함정은 충돌 시 게임오버. 룰렛에서 "함정"이 나오면 게임은 끝나지 않지만 이후 트랙에 함정이 더 자주 등장합니다. (가상 코인 전용 목업)</div>
+
+<div id="hud">
+  <div>코인: <span id="coinDisplay">0</span></div>
+  <div>라운드: <span id="roundDisplay">1</span></div>
+  <div>최고 기록: <span id="bestDisplay">0</span></div>
+  <div>위험도: <span id="dangerDisplay" class="danger">0%</span></div>
+</div>
+
+<div id="gameWrap">
+  <canvas id="gameCanvas" width="480" height="560"></canvas>
+</div>
+<div id="progressWrap"><div id="progressBar"></div></div>
+<div id="controlsHint">← → : 레인 이동 (한 칸씩)</div>
+
+<div id="overlay">
+  <div id="wheelWrap">
+    <div id="pointer"></div>
+    <canvas id="wheelCanvas" width="280" height="280"></canvas>
+  </div>
+  <div id="resultText"></div>
+  <div id="spinHint">스핀 중...</div>
+
+  <div id="gameOverBox">
+    <h2>💥 함정에 부딪혔습니다!</h2>
+    <div>최종 코인: <span id="finalCoin">0</span></div>
+    <button onclick="restartGame()">다시 시작</button>
+  </div>
+</div>
+
+<script>
+/* ---------------- 룰렛 세그먼트 ---------------- */
+const segments = [
+  { label: "+5",   weight: 22, color: "#2ecc71", type: "coin", value: 5 },
+  { label: "+10",  weight: 18, color: "#27ae60", type: "coin", value: 10 },
+  { label: "+20",  weight: 12, color: "#f4d03f", type: "coin", value: 20 },
+  { label: "부스터", weight: 10, color: "#3498db", type: "boost", value: 0 },
+  { label: "꽝",    weight: 16, color: "#7f8c8d", type: "none", value: 0 },
+  { label: "함정↑", weight: 14, color: "#e74c3c", type: "trapUp", value: 0 },
+  { label: "x2",    weight: 4,  color: "#9b59b6", type: "multiply", value: 2 },
+  { label: "잭팟+100", weight: 4, color: "#f39c12", type: "coin", value: 100 },
+];
+
+/* ---------------- 게임 상태 ---------------- */
+const LANES = 3;
+const canvas = document.getElementById("gameCanvas");
+const ctx = canvas.getContext("2d");
+const W = canvas.width, H = canvas.height;
+const laneWidth = W / LANES;
+const laneCenters = [0, 1, 2].map(i => laneWidth * (i + 0.5));
+const playerY = H - 90;
+
+let coins = 0;
+let round = 1;
+let best = Number(localStorage.getItem("rouletteRunnerV2Best") || 0);
+let lane = 1;           // 현재(목표) 레인
+let playerX = laneCenters[1];
+let running = true;
+let gameOver = false;
+
+let objects = []; // {lane, y, type:'coin'|'trap', value}
+let fallSpeed = 220;      // px/sec
+const baseTrapInterval = 2600;
+const minTrapInterval = 700;
+let trapSpawnInterval = baseTrapInterval;
+let coinSpawnInterval = 800;
+let trapTimer = 0;
+let coinTimer = 0;
+let boostActive = false;
+
+let progress = 0;
+let progressPerSecond = 16;
+let currentRotationDeg = 0;
+
+let lastTime = null;
+
+const coinDisplay = document.getElementById("coinDisplay");
+const roundDisplay = document.getElementById("roundDisplay");
+const bestDisplay = document.getElementById("bestDisplay");
+const dangerDisplay = document.getElementById("dangerDisplay");
+const progressBar = document.getElementById("progressBar");
+const overlay = document.getElementById("overlay");
+const resultText = document.getElementById("resultText");
+const spinHint = document.getElementById("spinHint");
+const gameOverBox = document.getElementById("gameOverBox");
+const finalCoin = document.getElementById("finalCoin");
+const wheelCanvas = document.getElementById("wheelCanvas");
+const wctx = wheelCanvas.getContext("2d");
+
+bestDisplay.textContent = best;
+
+/* ---------------- 입력 ---------------- */
+window.addEventListener("keydown", (e) => {
+  if (!running || gameOver) return;
+  if (e.repeat) return; // 누르고 있어도 한 칸만 이동
+  if (e.key === "ArrowLeft") {
+    lane = Math.max(0, lane - 1);
+    e.preventDefault();
+  } else if (e.key === "ArrowRight") {
+    lane = Math.min(LANES - 1, lane + 1);
+    e.preventDefault();
+  }
+});
+
+/* ---------------- 스폰 ---------------- */
+function spawnCoin() {
+  const values = [5, 5, 10, 10, 15];
+  const value = values[Math.floor(Math.random() * values.length)];
+  objects.push({ lane: Math.floor(Math.random() * LANES), y: -30, type: "coin", value });
+}
+function spawnTrap() {
+  objects.push({ lane: Math.floor(Math.random() * LANES), y: -30, type: "trap", value: 0 });
+}
+
+/* ---------------- 메인 루프 ---------------- */
+function loop(ts) {
+  if (lastTime === null) lastTime = ts;
+  const dt = Math.min((ts - lastTime) / 1000, 0.05);
+  lastTime = ts;
+
+  if (running && !gameOver) {
+    update(dt);
+  }
+  draw();
+  requestAnimationFrame(loop);
+}
+
+function update(dt) {
+  // 플레이어 x 부드럽게 레인 이동
+  const targetX = laneCenters[lane];
+  playerX += (targetX - playerX) * Math.min(dt * 14, 1);
+
+  // 낙하 오브젝트 이동
+  objects.forEach(o => o.y += fallSpeed * dt);
+
+  // 충돌 판정
+  for (const o of objects) {
+    if (o.consumed) continue;
+    if (Math.abs(o.y - playerY) < 26 && o.lane === lane) {
+      o.consumed = true;
+      if (o.type === "coin") {
+        const val = boostActive ? o.value * 2 : o.value;
+        coins += val;
+        updateHud();
+      } else if (o.type === "trap") {
+        triggerGameOver();
+        return;
+      }
+    }
+  }
+  objects = objects.filter(o => !o.consumed && o.y < H + 40);
+
+  // 스폰 타이머
+  coinTimer += dt * 1000;
+  if (coinTimer >= coinSpawnInterval) {
+    coinTimer = 0;
+    spawnCoin();
+  }
+  trapTimer += dt * 1000;
+  if (trapTimer >= trapSpawnInterval) {
+    trapTimer = 0;
+    spawnTrap();
+  }
+
+  // 룰렛까지 진행도
+  progress += progressPerSecond * dt;
+  progressBar.style.width = Math.min(progress, 100) + "%";
+  if (progress >= 100) {
+    progress = 0;
+    running = false;
+    triggerSpin();
+  }
+}
+
+function draw() {
+  ctx.clearRect(0, 0, W, H);
+
+  // 레인 구분선
+  ctx.strokeStyle = "rgba(241,196,15,0.25)";
+  ctx.lineWidth = 2;
+  ctx.setLineDash([10, 10]);
+  for (let i = 1; i < LANES; i++) {
+    ctx.beginPath();
+    ctx.moveTo(laneWidth * i, 0);
+    ctx.lineTo(laneWidth * i, H);
+    ctx.stroke();
+  }
+  ctx.setLineDash([]);
+
+  // 오브젝트
+  objects.forEach(o => {
+    const x = laneCenters[o.lane];
+    if (o.type === "coin") {
+      ctx.beginPath();
+      ctx.arc(x, o.y, 16, 0, Math.PI * 2);
+      ctx.fillStyle = "#f1c40f";
+      ctx.fill();
+      ctx.strokeStyle = "#a67c00";
+      ctx.lineWidth = 2;
+      ctx.stroke();
+      ctx.fillStyle = "#5a3d00";
+      ctx.font = "bold 11px Malgun Gothic";
+      ctx.textAlign = "center";
+      ctx.fillText(o.value, x, o.y + 4);
+    } else {
+      ctx.save();
+      ctx.translate(x, o.y);
+      ctx.beginPath();
+      ctx.moveTo(0, -18);
+      ctx.lineTo(17, 14);
+      ctx.lineTo(-17, 14);
+      ctx.closePath();
+      ctx.fillStyle = "#e74c3c";
+      ctx.fill();
+      ctx.strokeStyle = "#7a1c14";
+      ctx.lineWidth = 2;
+      ctx.stroke();
+      ctx.fillStyle = "#fff";
+      ctx.font = "bold 16px Malgun Gothic";
+      ctx.textAlign = "center";
+      ctx.fillText("!", 0, 10);
+      ctx.restore();
+    }
+  });
+
+  // 플레이어
+  ctx.beginPath();
+  ctx.arc(playerX, playerY, 20, 0, Math.PI * 2);
+  ctx.fillStyle = boostActive ? "#66d9ff" : "#ffe08a";
+  ctx.fill();
+  ctx.strokeStyle = "#d68910";
+  ctx.lineWidth = 3;
+  ctx.stroke();
+}
+
+/* ---------------- 트랙 함정 게임오버 ---------------- */
+function triggerGameOver() {
+  running = false;
+  gameOver = true;
+  if (coins > best) {
+    best = coins;
+    localStorage.setItem("rouletteRunnerV2Best", best);
+    bestDisplay.textContent = best;
+  }
+  finalCoin.textContent = coins;
+  resultText.textContent = "";
+  spinHint.textContent = "";
+  overlay.classList.add("show");
+  gameOverBox.classList.add("show");
+}
+
+/* ---------------- 룰렛 ---------------- */
+function currentWeight(seg) {
+  return seg.weight;
+}
+
+function drawWheel() {
+  const total = segments.reduce((s, seg) => s + currentWeight(seg), 0);
+  let startAngle = -Math.PI / 2;
+  const cx = 140, cy = 140, r = 135;
+  wctx.clearRect(0, 0, 280, 280);
+  segments.forEach(seg => {
+    const w = currentWeight(seg);
+    const sweep = (w / total) * Math.PI * 2;
+    wctx.beginPath();
+    wctx.moveTo(cx, cy);
+    wctx.arc(cx, cy, r, startAngle, startAngle + sweep);
+    wctx.closePath();
+    wctx.fillStyle = seg.color;
+    wctx.fill();
+    wctx.strokeStyle = "#2b1a0a";
+    wctx.lineWidth = 2;
+    wctx.stroke();
+
+    const mid = startAngle + sweep / 2;
+    wctx.save();
+    wctx.translate(cx + Math.cos(mid) * r * 0.65, cy + Math.sin(mid) * r * 0.65);
+    wctx.rotate(mid + Math.PI / 2);
+    wctx.fillStyle = "#1a1005";
+    wctx.font = "bold 14px Malgun Gothic";
+    wctx.textAlign = "center";
+    wctx.fillText(seg.label, 0, 0);
+    wctx.restore();
+
+    seg._start = startAngle;
+    seg._sweep = sweep;
+    startAngle += sweep;
+  });
+}
+
+function pickSegment() {
+  const total = segments.reduce((s, seg) => s + currentWeight(seg), 0);
+  let r = Math.random() * total;
+  for (const seg of segments) {
+    const w = currentWeight(seg);
+    if (r < w) return seg;
+    r -= w;
+  }
+  return segments[segments.length - 1];
+}
+
+function triggerSpin() {
+  drawWheel();
+  overlay.classList.add("show");
+  gameOverBox.classList.remove("show");
+  resultText.textContent = "";
+  spinHint.textContent = "스핀 중...";
+
+  const chosen = pickSegment();
+  const centerAngle = chosen._start + chosen._sweep / 2;
+  const phiDeg = (centerAngle + Math.PI / 2) * 180 / Math.PI;
+  const jitter = (Math.random() - 0.5) * (chosen._sweep * 180 / Math.PI) * 0.5;
+  const targetMod = (((360 - phiDeg - jitter) % 360) + 360) % 360;
+  const currentMod = ((currentRotationDeg % 360) + 360) % 360;
+  const delta = ((targetMod - currentMod) + 360) % 360;
+  const spins = 6 + Math.floor(Math.random() * 3);
+  const newTotal = currentRotationDeg + spins * 360 + delta;
+
+  wheelCanvas.style.transition = "transform 3s cubic-bezier(0.15,0.85,0.25,1)";
+  wheelCanvas.style.transform = `rotate(${newTotal}deg)`;
+  currentRotationDeg = newTotal;
+
+  setTimeout(() => applyResult(chosen), 3100);
+}
+
+function applyResult(seg) {
+  spinHint.textContent = "";
+  let msg = "";
+  switch (seg.type) {
+    case "coin": {
+      coins += seg.value;
+      msg = `🪙 코인 +${seg.value} 획득!`;
+      break;
+    }
+    case "boost":
+      boostActive = true;
+      msg = "⚡ 부스터! 다음 라운드 코인 2배!";
+      break;
+    case "multiply":
+      coins *= seg.value;
+      msg = `✨ 코인 x${seg.value}! 현재 ${coins}`;
+      break;
+    case "none":
+      msg = "꽝... 다음 기회에!";
+      break;
+    case "trapUp":
+      trapSpawnInterval = Math.max(minTrapInterval, trapSpawnInterval - 300);
+      msg = "⚠ 함정이 트랙에 더 많아집니다!";
+      break;
+  }
+  resultText.textContent = msg;
+  updateHud();
+
+  setTimeout(() => {
+    overlay.classList.remove("show");
+    round += 1;
+    fallSpeed = Math.min(fallSpeed + 10, 420);
+    progressPerSecond = Math.min(progressPerSecond + 0.6, 30);
+    updateHud();
+    if (seg.type === "boost") {
+      // 다음 라운드 한정 부스터 (룰렛 한 판 지속)
+      setTimeout(() => { boostActive = false; }, 100);
+    }
+    running = true;
+  }, 1300);
+}
+
+function updateHud() {
+  coinDisplay.textContent = coins;
+  roundDisplay.textContent = round;
+  const danger = Math.round(((baseTrapInterval - trapSpawnInterval) / (baseTrapInterval - minTrapInterval)) * 100);
+  dangerDisplay.textContent = danger + "%";
+}
+
+/* ---------------- 재시작 ---------------- */
+function restartGame() {
+  coins = 0;
+  round = 1;
+  lane = 1;
+  playerX = laneCenters[1];
+  objects = [];
+  fallSpeed = 220;
+  trapSpawnInterval = baseTrapInterval;
+  coinSpawnInterval = 800;
+  trapTimer = 0;
+  coinTimer = 0;
+  progress = 0;
+  progressPerSecond = 16;
+  boostActive = false;
+  gameOver = false;
+  running = true;
+  overlay.classList.remove("show");
+  progressBar.style.width = "0%";
+  updateHud();
+}
+
+updateHud();
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
